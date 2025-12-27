@@ -1,0 +1,470 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>NEON HAND BLASTER 2077</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <!-- Шрифт для стиля киберпанк -->
+    <link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@400;700;900&display=swap" rel="stylesheet">
+    <style>
+        body { 
+            margin: 0; overflow: hidden; background: #050505; 
+            font-family: 'Orbitron', sans-serif; user-select: none;
+        }
+
+        /* Видео скрыто, используется как текстура */
+        #input_video { display: none; }
+
+        /* HUD Интерфейс */
+        #ui-layer {
+            position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+            pointer-events: none; z-index: 10;
+        }
+
+        .hud-panel {
+            position: absolute; padding: 20px;
+            text-shadow: 0 0 10px rgba(0, 255, 255, 0.8);
+        }
+
+        #score-box { top: 20px; left: 20px; color: #00ffff; font-size: 24px; }
+        #score-val { font-size: 48px; font-weight: 900; }
+        
+        #combo-box { top: 100px; left: 20px; color: #ff0055; font-size: 20px; opacity: 0; transition: opacity 0.2s; }
+        #combo-val { font-size: 36px; font-weight: bold; }
+
+        #timer-box { top: 20px; right: 20px; color: #ffff00; font-size: 32px; font-weight: bold; }
+
+        /* Экраны меню */
+        .screen-overlay {
+            position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+            background: rgba(0, 0, 0, 0.85);
+            display: flex; flex-direction: column; align-items: center; justify-content: center;
+            z-index: 20; pointer-events: auto; backdrop-filter: blur(5px);
+        }
+        
+        h1 { font-size: 60px; color: #fff; text-transform: uppercase; margin: 0; 
+             background: linear-gradient(90deg, #00ffff, #ff0055); -webkit-background-clip: text; -webkit-text-fill-color: transparent; }
+        
+        p { color: #ccc; font-size: 18px; margin-bottom: 30px; text-align: center; line-height: 1.5; }
+        
+        button {
+            background: transparent; border: 2px solid #00ffff; color: #00ffff;
+            padding: 15px 40px; font-size: 24px; font-family: 'Orbitron'; cursor: pointer;
+            transition: 0.3s; text-transform: uppercase; letter-spacing: 2px;
+        }
+        button:hover { background: #00ffff; color: #000; box-shadow: 0 0 20px #00ffff; }
+
+        /* Эффект сканирования (Scanlines) */
+        .scanlines {
+            position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+            background: linear-gradient(rgba(18, 16, 16, 0) 50%, rgba(0, 0, 0, 0.25) 50%), linear-gradient(90deg, rgba(255, 0, 0, 0.06), rgba(0, 255, 0, 0.02), rgba(0, 0, 255, 0.06));
+            background-size: 100% 4px, 6px 100%;
+            z-index: 5; pointer-events: none;
+        }
+    </style>
+</head>
+<body>
+
+    <!-- Видео поток (скрыт) -->
+    <video id="input_video" playsinline></video>
+
+    <!-- Слой интерфейса -->
+    <div id="ui-layer">
+        <div id="score-box">SCORE <div id="score-val">0</div></div>
+        <div id="combo-box">COMBO <div id="combo-val">x1</div></div>
+        <div id="timer-box">60</div>
+    </div>
+
+    <!-- Эффект старого монитора -->
+    <div class="scanlines"></div>
+
+    <!-- Стартовый экран -->
+    <div id="start-screen" class="screen-overlay">
+        <h1>Neon Hand Blaster</h1>
+        <p>1. Разреши доступ к камере<br>2. Управляй рукой<br>3. Соедини Большой и Указательный палец для ВЫСТРЕЛА</p>
+        <div id="loading-msg">Загрузка нейросети...</div>
+        <button id="start-btn" style="display:none;" onclick="startGame()">START MISSION</button>
+    </div>
+
+    <!-- Экран конца игры -->
+    <div id="gameover-screen" class="screen-overlay" style="display:none;">
+        <h1 style="color: #ff0055;">MISSION COMPLETE</h1>
+        <p>Твой результат: <span id="final-score" style="color:#fff; font-size:24px;">0</span></p>
+        <button onclick="location.reload()">RESTART SYSTEM</button>
+    </div>
+
+    <!-- Библиотеки -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js"></script>
+
+    <script>
+        // --- КОНФИГУРАЦИЯ ---
+        const GAME_DURATION = 60; // секунд
+        const PINCH_THRESHOLD = 0.06; // Дистанция для щипка (выстрел)
+        const RELEASE_THRESHOLD = 0.10; // Дистанция для разжатия (сброс)
+        const SMOOTHING = 0.2; // Коэффициент плавности курсора (0.1 - 1.0)
+
+        // --- ГЛОБАЛЬНЫЕ ПЕРЕМЕННЫЕ ---
+        let score = 0;
+        let combo = 0;
+        let timeLeft = GAME_DURATION;
+        let isPlaying = false;
+        let canShoot = true;
+        
+        // Позиция курсора (сглаженная)
+        let cursor = { x: 0, y: 0 };
+        let targetCursor = { x: 0, y: 0 };
+
+        // DOM элементы
+        const videoElement = document.getElementById('input_video');
+        const scoreEl = document.getElementById('score-val');
+        const comboEl = document.getElementById('combo-val');
+        const comboBox = document.getElementById('combo-box');
+        const timerEl = document.getElementById('timer-box');
+        const startBtn = document.getElementById('start-btn');
+        const loadMsg = document.getElementById('loading-msg');
+
+        // --- THREE.JS СЦЕНА ---
+        const scene = new THREE.Scene();
+        // Камера
+        const camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 100);
+        camera.position.z = 20;
+
+        const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.setPixelRatio(window.devicePixelRatio);
+        document.body.appendChild(renderer.domElement);
+
+        // Свет
+        const ambientLight = new THREE.AmbientLight(0xffffff, 0.5);
+        scene.add(ambientLight);
+        const dirLight = new THREE.DirectionalLight(0xffffff, 0.8);
+        dirLight.position.set(5, 10, 7);
+        scene.add(dirLight);
+
+        // ВИДЕО ФОН (AR эффект)
+        let videoTexture = new THREE.VideoTexture(videoElement);
+        // Зеркалим текстуру, чтобы движение руки совпадало
+        videoTexture.center.set(0.5, 0.5);
+        videoTexture.repeat.set(-1, 1); 
+        scene.background = videoTexture;
+
+        // --- ИГРОВЫЕ ОБЪЕКТЫ ---
+
+        // 1. КУРСОР (Прицел)
+        const cursorGroup = new THREE.Group();
+        scene.add(cursorGroup);
+
+        // Внешнее кольцо
+        const ringGeo = new THREE.RingGeometry(0.8, 1, 32);
+        const ringMat = new THREE.MeshBasicMaterial({ color: 0x00ffff, side: THREE.DoubleSide, transparent: true, opacity: 0.8 });
+        const cursorRing = new THREE.Mesh(ringGeo, ringMat);
+        cursorGroup.add(cursorRing);
+
+        // Центр (заряд)
+        const coreGeo = new THREE.SphereGeometry(0.3, 16, 16);
+        const coreMat = new THREE.MeshBasicMaterial({ color: 0xff0055 });
+        const cursorCore = new THREE.Mesh(coreGeo, coreMat);
+        cursorGroup.add(cursorCore);
+
+        // 2. ВРАГИ (Targets)
+        let targets = [];
+        const targetGeo = new THREE.IcosahedronGeometry(1.5, 0); // Кибер-форма
+        const targetMat = new THREE.MeshStandardMaterial({ 
+            color: 0x00ff88, 
+            roughness: 0.2,
+            metalness: 0.8,
+            emissive: 0x004422,
+            emissiveIntensity: 0.5
+        });
+
+        function spawnTarget() {
+            if (!isPlaying) return;
+
+            const mesh = new THREE.Mesh(targetGeo, targetMat.clone());
+            
+            // Случайная позиция X, Y. Z - далеко
+            mesh.position.x = (Math.random() - 0.5) * 30;
+            mesh.position.y = (Math.random() - 0.5) * 15;
+            mesh.position.z = -20 - Math.random() * 20; // Летят из глубины
+
+            // Случайная скорость
+            mesh.userData = { 
+                speedZ: 0.1 + Math.random() * 0.3, 
+                rotSpeed: { x: Math.random()*0.05, y: Math.random()*0.05 } 
+            };
+
+            // Разные цвета
+            const colors = [0x00ff88, 0xff00cc, 0xffff00];
+            mesh.material.color.setHex(colors[Math.floor(Math.random() * colors.length)]);
+            mesh.material.emissive.setHex(mesh.material.color.getHex());
+
+            scene.add(mesh);
+            targets.push(mesh);
+        }
+
+        // 3. ЧАСТИЦЫ (Взрывы)
+        let particles = [];
+        const particleGeo = new THREE.BoxGeometry(0.2, 0.2, 0.2);
+
+        function createExplosion(pos, color) {
+            for(let i=0; i<12; i++) {
+                const mesh = new THREE.Mesh(particleGeo, new THREE.MeshBasicMaterial({ color: color }));
+                mesh.position.copy(pos);
+                // Случайный разлет
+                mesh.userData = {
+                    vel: new THREE.Vector3(
+                        (Math.random()-0.5) * 0.8,
+                        (Math.random()-0.5) * 0.8,
+                        (Math.random()-0.5) * 0.8
+                    ),
+                    life: 1.0
+                };
+                scene.add(mesh);
+                particles.push(mesh);
+            }
+        }
+
+        // --- ЛОГИКА MEDIAPIPE ---
+        const hands = new Hands({ locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}` });
+        
+        hands.setOptions({
+            maxNumHands: 1,
+            modelComplexity: 1,
+            minDetectionConfidence: 0.6,
+            minTrackingConfidence: 0.6
+        });
+
+        hands.onResults(onResults);
+
+        // Камера MediaPipe
+        const cameraUtils = new Camera(videoElement, {
+            onFrame: async () => { await hands.send({ image: videoElement }); },
+            width: 640, height: 480
+        });
+
+        function onResults(results) {
+            // Если рука не найдена
+            if (!results.multiHandLandmarks || results.multiHandLandmarks.length === 0) {
+                cursorGroup.visible = false;
+                return;
+            }
+
+            cursorGroup.visible = true;
+            const hand = results.multiHandLandmarks[0];
+            
+            // Индекс (8) и Большой (4) пальцы
+            const indexFinger = hand[8];
+            const thumbFinger = hand[4];
+
+            // 1. Преобразование координат (Normalized 0..1 -> Three.js World Coords)
+            // Примечание: Видео зеркалится текстурой, но координаты MP "сырые".
+            // Нам нужно инвертировать X, чтобы курсор двигался как зеркало.
+            // Приближенная калибровка для Z=0 (где курсор)
+            const x = (0.5 - indexFinger.x) * 35; 
+            const y = (0.5 - indexFinger.y) * 25; 
+
+            // Сглаживание (Lerp)
+            targetCursor.x = x;
+            targetCursor.y = y;
+
+            // 2. Логика щипка (Выстрел)
+            // Считаем евклидово расстояние в 2D (достаточно для UI)
+            const dist = Math.hypot(indexFinger.x - thumbFinger.x, indexFinger.y - thumbFinger.y);
+
+            // Визуализация заряда
+            if (dist < 0.15) {
+                const charge = 1 - (dist / 0.15); // 0..1
+                cursorCore.scale.setScalar(1 + charge * 2);
+                cursorRing.rotation.z += 0.2;
+            } else {
+                cursorCore.scale.setScalar(1);
+            }
+
+            // Hysteresis Trigger
+            if (dist < PINCH_THRESHOLD && canShoot) {
+                shoot();
+                canShoot = false;
+            } else if (dist > RELEASE_THRESHOLD) {
+                canShoot = true;
+            }
+        }
+
+        // --- ИГРОВОЙ ЦИКЛ (PHYSICS & RENDER) ---
+        function animate() {
+            requestAnimationFrame(animate);
+
+            // 1. Интерполяция движения курсора
+            cursor.x += (targetCursor.x - cursor.x) * SMOOTHING;
+            cursor.y += (targetCursor.y - cursor.y) * SMOOTHING;
+            cursorGroup.position.set(cursor.x, cursor.y, 0);
+
+            // 2. Screen Shake (затухание)
+            if (camera.position.x !== 0) {
+                camera.position.x += (0 - camera.position.x) * 0.1;
+                camera.position.y += (0 - camera.position.y) * 0.1;
+            }
+
+            // 3. Обновление врагов
+            targets.forEach((t, i) => {
+                // Движение вперед и вращение
+                t.position.z += t.userData.speedZ;
+                t.rotation.x += t.userData.rotSpeed.x;
+                t.rotation.y += t.userData.rotSpeed.y;
+
+                // Если пролетел мимо камеры
+                if (t.position.z > 5) {
+                    scene.remove(t);
+                    targets.splice(i, 1);
+                    resetCombo();
+                }
+            });
+
+            // 4. Обновление частиц
+            particles.forEach((p, i) => {
+                p.position.add(p.userData.vel);
+                p.userData.life -= 0.05;
+                p.scale.setScalar(p.userData.life);
+                if(p.userData.life <= 0) {
+                    scene.remove(p);
+                    particles.splice(i, 1);
+                }
+            });
+
+            // Рендер
+            renderer.render(scene, camera);
+        }
+
+        // --- ИГРОВАЯ ЛОГИКА ---
+
+        function shoot() {
+            if (!isPlaying) return;
+
+            // Эффект выстрела (визуал)
+            cursorCore.scale.setScalar(0.5); // "Отдача"
+            
+            // Raycasting "вручную" для производительности
+            // Проверяем дистанцию от курсора до врагов в 2D плоскости (так проще попадать)
+            let hit = false;
+            
+            for (let i = targets.length - 1; i >= 0; i--) {
+                const t = targets[i];
+                // Проекция позиции врага на плоскость Z=0 (грубо)
+                // Чем ближе враг, тем проще попасть
+                const dist = Math.hypot(t.position.x - cursor.x, t.position.y - cursor.y);
+                
+                // Хитбокс зависит от близости к камере (перспектива)
+                const hitRadius = 2.5 + (t.position.z * 0.05); 
+
+                if (dist < hitRadius) {
+                    // HIT!
+                    createExplosion(t.position, t.material.color);
+                    scene.remove(t);
+                    targets.splice(i, 1);
+                    
+                    addScore(100);
+                    shakeCamera();
+                    hit = true;
+                    break; // Пробиваем только одного за раз (или убери break для рельсотрона)
+                }
+            }
+
+            if (!hit) {
+                // Промах? Можно сбрасывать комбо, если хочешь хардкор
+                // resetCombo();
+            }
+        }
+
+        function addScore(points) {
+            combo++;
+            // Обновляем UI
+            const multiplier = Math.min(Math.floor(combo / 5) + 1, 10); // Макс x10
+            score += points * multiplier;
+            
+            scoreEl.innerText = score;
+            
+            comboEl.innerText = "x" + multiplier;
+            comboBox.style.opacity = 1;
+            
+            // Анимация текста
+            scoreEl.style.color = '#fff';
+            setTimeout(() => scoreEl.style.color = '#00ffff', 100);
+        }
+
+        function resetCombo() {
+            combo = 0;
+            comboBox.style.opacity = 0.5;
+            comboEl.innerText = "x1";
+        }
+
+        function shakeCamera() {
+            camera.position.x = (Math.random() - 0.5) * 1.5;
+            camera.position.y = (Math.random() - 0.5) * 1.5;
+        }
+
+        function startGame() {
+            document.getElementById('start-screen').style.display = 'none';
+            document.getElementById('gameover-screen').style.display = 'none';
+            
+            score = 0;
+            combo = 0;
+            timeLeft = GAME_DURATION;
+            scoreEl.innerText = "0";
+            
+            // Очистка сцены
+            targets.forEach(t => scene.remove(t));
+            targets = [];
+            
+            isPlaying = true;
+            
+            // Таймеры спавна и игры
+            const spawnInterval = setInterval(() => {
+                if(!isPlaying) clearInterval(spawnInterval);
+                spawnTarget();
+            }, 800); // Каждые 800мс новый враг
+
+            const gameTimer = setInterval(() => {
+                if(!isPlaying) clearInterval(gameTimer);
+                timeLeft--;
+                timerEl.innerText = timeLeft;
+                
+                // Усложнение со временем
+                if (timeLeft % 10 === 0) spawnTarget(); // Доп спавн
+
+                if (timeLeft <= 0) {
+                    endGame();
+                    clearInterval(gameTimer);
+                    clearInterval(spawnInterval);
+                }
+            }, 1000);
+        }
+
+        function endGame() {
+            isPlaying = false;
+            document.getElementById('gameover-screen').style.display = 'flex';
+            document.getElementById('final-score').innerText = score;
+        }
+
+        // --- ЗАПУСК ---
+        cameraUtils.start()
+            .then(() => {
+                loadMsg.style.display = 'none';
+                startBtn.style.display = 'block';
+                animate();
+            })
+            .catch(err => {
+                loadMsg.innerText = "Ошибка камеры! Проверьте разрешения.";
+                console.error(err);
+            });
+
+        // Ресайз окна
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+
+    </script>
+</body>
+</html>
